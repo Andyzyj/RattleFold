@@ -25,13 +25,30 @@ run_fixture() {
     done
     echo "Rattle $name fixtures passed."
 }
-run_fixture controller 17 tests/controller.c
-run_fixture visibility 8 -fobjc-arc -framework AppKit -framework ApplicationServices tests/visibility.m
+run_fixture controller 22 tests/controller.c
+run_fixture visibility 11 -fobjc-arc -framework AppKit -framework ApplicationServices tests/visibility.m
 "${cc[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices tests/observe.m -o "$out/observe"
-"${cc[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices -framework ServiceManagement tests/{events,extras}.m src/{AppKit,Slots,Conflict,Grid,Artwork,Login}.m -o "$out/events"
+"${cc[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices -framework ServiceManagement tests/{events,extras}.m src/{AppKit,Slots,Conflict,Grid,Artwork,Login,Organizer,Presentation,Relocate,Activity,Unread,Indicators,Shortcuts,ActivitySignals,AlertSettings,DockBadges}.m -o "$out/events"
 "$out/events"
-if [[ ${1:-} == --live ]]; then
+"${cc[@]}" -fobjc-arc -framework AppKit tests/organizer.m src/Organizer.m -o "$out/organizer"
+"$out/organizer"
+"${cc[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices tests/relocate.m -o "$out/relocate"
+"$out/relocate"
+for pair in shortcuts:Shortcuts activity:Unread alertsettings:AlertSettings dockbadges:DockBadges signals:DockBadges; do
+    name=${pair%:*}
+    "${cc[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices "tests/$name.m" "src/${pair#*:}.m" -o "$out/$name"
+    "$out/$name"
+done
+if [[ ${1:-} == --live || ${1:-} == --bench ]]; then
     build/check/AppStage/Contents/MacOS/RattleFold --inspect
     "${cc[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices tests/live.m -o "$out/live"
-    "$out/live" "$PWD/build/RattleFold.app"
+    args=("$PWD/build/RattleFold.app")
+    if [[ $1 == --bench ]]; then args+=(--bench); fi
+    "$out/live" "${args[@]}"
+fi
+
+if [[ ${1:-} == --spacing ]]; then
+    "${cc[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices -framework ServiceManagement \
+        tests/spacing.m src/{AppKit,Slots,Conflict,Grid,Artwork,Extras,Login,Organizer,Presentation,Relocate,Activity,Unread,Indicators,Shortcuts,ActivitySignals,AlertSettings,DockBadges}.m -o "$out/spacing"
+    "$out/spacing"
 fi

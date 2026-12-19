@@ -6,17 +6,36 @@
 @public
     enum Slot kind;
     int center, left, right;
-    NSNumber *number;
-    NSString *bundle, *slotName;
+    NSNumber *number, *displayID;
+    NSString *bundle, *slotName, *identifier;
+    NSUInteger ordinal, siblings;
     NSRunningApplication *owner;
     id target;
 }
 - (BOOL)press;
+- (NSString *)preferenceKey;
+- (BOOL)allowedInTray;
+- (void)setAllowedInTray:(BOOL)allowed;
 @end
 
+@interface SlotInfo (Presentation)
+- (NSString *)displayName;
+- (NSImage *)displayImage;
+- (BOOL)canMove;
+@end
+
+void tray_will_move(SlotInfo *item, BOOL intoTray);
+void tray_did_move(SlotInfo *item, BOOL intoTray);
+BOOL tray_revealed(NSScreen *screen);
 BOOL tray_pinned(NSString *bundle);
-BOOL tray_pin_hidden(NSStatusItem *edge);
+enum Slot tray_classify(NSString *bundle, NSString *identifier, NSString *name);
+BOOL tray_fixed(NSString *bundle, NSString *identifier);
 NSArray<SlotInfo *> *tray_entries(void);
-NSArray<SlotInfo *> *tray_hidden_items(NSStatusItem *edge);
+typedef void (^TraySnapshot)(NSArray<SlotInfo *> *visible, NSArray<SlotInfo *> *hidden);
+NSSet<NSString *> *tray_status_sources(void);
+BOOL tray_frames_ready(CGRect edge, CGRect handle, BOOL folded);
+void tray_check_pins(NSStatusItem *edge, void (^completion)(BOOL blocked));
+void tray_snapshot(NSStatusItem *edge, BOOL organizing, TraySnapshot completion);
+SlotInfo *tray_match(NSArray<SlotInfo *> *rows, SlotInfo *item);
 NSImage *tray_artwork(NSRunningApplication *app, NSString *slotName, NSString **source);
 NSViewController *tray_grid(NSArray<SlotInfo *> *items, int columns, id receiver, SEL action);

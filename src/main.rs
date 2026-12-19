@@ -7,6 +7,7 @@ unsafe extern "C" {
     fn tray_begin() -> i32;
     fn tray_end();
     fn tray_wait() -> i32;
+    fn tray_edit();
     fn tray_present(columns: i32);
     fn tray_activate() -> i32;
     fn tray_saved() -> i32;
@@ -29,6 +30,8 @@ const CLOSED: i32 = 10;
 const ACTIVATE: i32 = 11;
 const INVOKE: i32 = 12;
 const FINISHED: i32 = 13;
+const ORGANIZE: i32 = 14;
+const MOVED: i32 = 15;
 const COLUMNS: i32 = 3;
 
 fn place() -> i32 {
@@ -66,7 +69,22 @@ fn main() {
         let mut explain = 0;
         if event == QUIT || event == CONFLICT { break; }
         let tucked = view == layout::FOLDED || view == layout::PANEL;
-        if event == CLICK || event == CONFIRM {
+        if event == ORGANIZE || (view == layout::EMPTY && event == CLICK) {
+            if view == layout::PANEL {
+                view = layout::FOLDED;
+                unsafe { tray_show(view, 0); }
+            }
+            if view != layout::MOVING && view != layout::INVOKING { unsafe { tray_edit(); } }
+            continue;
+        }
+        if event == LAYOUT_CHANGED {
+            view = layout::READY;
+        } else if view == layout::MOVING {
+            if event != MOVED { continue; }
+            view = layout::collapse(false);
+        } else if event == ARRANGE {
+            view = layout::MOVING;
+        } else if event == CLICK || event == CONFIRM {
             if view == layout::FOLDED {
                 view = layout::PANEL;
             } else if view == layout::PANEL {
@@ -77,7 +95,7 @@ fn main() {
             }
         } else if event == CLOSED && view == layout::PANEL {
             view = layout::FOLDED;
-        } else if event == ACTIVATE && view == layout::PANEL {
+        } else if event == ACTIVATE && tucked {
             // Native menus open at their status item's actual position, including offscreen.
             view = layout::INVOKING;
         } else if event == INVOKE && view == layout::INVOKING {
@@ -101,13 +119,11 @@ fn main() {
             if unsafe { tray_intact() } != 0 { continue; }
             view = layout::RESTORED;
             explain = 1;
-        } else if event == LAYOUT_CHANGED || event == ARRANGE {
-            view = layout::READY;
         } else {
             continue;
         }
         unsafe { tray_show(view, explain); }
-        if view == layout::PANEL { unsafe { tray_present(COLUMNS); } }
+        if view == layout::PANEL || view == layout::FOLDED { unsafe { tray_present(COLUMNS); } }
     }
     unsafe { tray_show(layout::READY, 0); tray_end(); }
 }

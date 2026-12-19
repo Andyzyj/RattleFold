@@ -6,6 +6,11 @@
 @end
 
 @implementation TrayButton
+- (void)viewWillMoveToWindow:(NSWindow *)window {
+    self.inside = NO;
+    self.needsDisplay = YES;
+    [super viewWillMoveToWindow:window];
+}
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.hover) [self removeTrackingArea:self.hover];
@@ -33,7 +38,11 @@
 
 static NSImage *artwork(SlotInfo *item, NSString **title, NSString **source) {
     NSRunningApplication *app = item->owner;
-    *title = app.localizedName ?: item->bundle ?: @"在菜单栏中查看";
+    *title = item.displayName;
+    if ([item->bundle hasPrefix:@"com.apple."]) {
+        *source = @"系统图标";
+        return item.displayImage;
+    }
     return tray_artwork(app, item->slotName, source);
 }
 

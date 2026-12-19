@@ -40,6 +40,7 @@ static AXError fakePid(AXUIElementRef element, pid_t *pid) {
 
 NSString *const ToggleName = @"toggle";
 NSString *const DividerName = @"divider";
+int tray_overflow(void) { return 0; }
 int tray_own_at(int center, NSScreen *screen) { (void)center; (void)screen; return 0; }
 
 static BOOL differentDisplays(id pinnedTarget) {
@@ -65,6 +66,23 @@ int main(void) {
             fputs("A hidden item borrowed a pinned target from another display.\n", stderr);
             return 1;
         }
+        SlotInfo *alreadyHidden = [SlotInfo new], *visible = [SlotInfo new], *divider = [SlotInfo new];
+        alreadyHidden->bundle = visible->bundle = @"example.multi";
+        alreadyHidden->number = @10;
+        visible->number = @11;
+        alreadyHidden->displayID = visible->displayID = @2;
+        alreadyHidden->center = 520;
+        visible->center = 320;
+        divider->kind = Divider;
+        divider->center = 410;
+        allScreens = [@[@[visible, divider, alreadyHidden]] mutableCopy];
+        NSDictionary *copies = visibleCopies(@"example.multi");
+        assert(copies.count == 1 && [copies[@11] isEqual:@2]);
+        divider->kind = Toggle;
+        divider->left = 415;
+        assert([visibleCopies(@"example.multi") isEqual:copies]);
+        divider->kind = Unresolved;
+        assert(!visibleCopies(@"example.multi").count);
         root = @{@"AXExtrasMenuBar":@{@"AXChildren":@[other]}};
         SlotInfo *selectedItem = [SlotInfo new];
         selectedItem->owner = (id)[TestOwner new];

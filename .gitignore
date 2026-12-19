@@ -1,6 +1,7 @@
 /build/
 /.work/
 /.rattle-path
+/.rattlefold-signing
 .DS_Store
 *.app/
 *.dSYM/

@@ -37,9 +37,9 @@ int tray_begin(void) {
         case 8: items[1].kind = Application; break;
         case 9: saved = 1; break;
         case 10: items[2].kind = Unresolved; break;
-        case 12: case 13: case 14: case 15: break;
+        case 12: case 13: case 14: case 15: case 18: case 19: case 20: case 22: break;
         case 11: items[2].center = 486; items[3].center = 516; break;
-        case 16: items[4].kind = End; break;
+        case 16: case 21: items[4].kind = End; break;
         case 17: items[1].kind = System; break;
         default: check(0, "unknown case");
     }
@@ -58,6 +58,7 @@ int tray_adjust(int current, int target) {
     items[3].center = 470;
     return 1;
 }
+int tray_overflow(void) { return sample == 21; }
 int tray_expect(int divider) { protected = divider; return 1; }
 int tray_intact(void) {
     check(protected == 470, "incorrect verification boundary");
@@ -67,12 +68,43 @@ void tray_report(int a, int b, int c, int d, int e, int f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     check(0, "unexpected inspection");
 }
-static int panels, activated;
-void tray_present(int columns) { check(columns == 3 && view == Panel, "wrong tray presentation"); panels++; }
+static int panels, activated, editors;
+void tray_edit(void) { ++editors; }
+void tray_present(int columns) { check(columns == 3 && (view == Panel || view == Folded), "wrong tray presentation"); if (view == Panel) panels++; }
 int tray_activate(void) { ++activated; return sample != 15; }
 void tray_show(int state, int explain) { view = state; explained = explain; }
 int tray_wait(void) {
     ++events;
+    if (sample == 22) {
+        if (events == 1) return Settled;
+        if (events == 2) { check(view == Folded, "activity needs a folded row"); return Activate; }
+        if (events == 3) { check(view == Invoking && !activated, "activate outside the grid"); return Invoke; }
+        if (events == 4) { check(view == Invoking && activated == 1, "activate once"); return Finished; }
+        check(view == Folded && !panels, "activity must not change persistent placement");
+        return Quit;
+    }
+    if (sample == 21) {
+        if (events == 1) return Settled;
+        check(view == Folded, "verified offscreen AX items must be reachable");
+        return Quit;
+    }
+    if (sample >= 18) {
+        if (events == 1) return Settled;
+        if (events == 2) return sample == 19 ? Click : Organize;
+        if (sample == 19 && events == 3) return Organize;
+        if (!editors) check(0, "editor did not open");
+        if (events == (sample == 19 ? 4 : 3)) {
+            check(view == Folded && editors == 1, "organizer must keep the tray folded");
+            return Arrange;
+        }
+        if (view == Moving) {
+            check(events <= 5, "move loop");
+            if (sample == 20) items[4].center = 400;
+            return Moved;
+        }
+        check(view == (sample == 20 ? Empty : Folded) && !explained, "wrong result after local move");
+        return Quit;
+    }
     if (sample == 16 || sample == 17) {
         if (events == 1) return Settled;
         if (sample == 16 && events == 2) {
@@ -106,7 +138,7 @@ int tray_wait(void) {
             check(activated == (sample >= 14), "unexpected number of activations");
             return Arrange;
         }
-        check(view == Ready && events == end + 1, "arrangement mode missing");
+        check(view == Moving && events == end + 1, "arrangement mode missing");
         return Quit;
     }
     if (sample == 11) {
@@ -140,7 +172,7 @@ int tray_wait(void) {
         check(view == Folded, "premature expansion");
         return sample == 8 ? LayoutChanged : Arrange;
     }
-    check(view == Ready && events == 4, "did not expand");
+    check(view == (sample == 8 ? Ready : Moving) && events == 4, "did not expand");
     return Quit;
 }
 void tray_end(void) {

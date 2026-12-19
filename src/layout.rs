@@ -5,6 +5,7 @@ unsafe extern "C" {
     fn tray_left() -> i32;
     fn tray_right() -> i32;
     fn tray_adjust(current: i32, target: i32) -> i32;
+    fn tray_overflow() -> i32;
     fn tray_expect(divider: i32) -> i32;
     fn tray_report(anchor: i32, system: i32, app: i32, unknown: i32, toggle: i32, divider: i32);
 }
@@ -29,7 +30,8 @@ const CHECK_ALIGNMENT: i32 = 9;
 pub const PANEL: i32 = 10;
 pub const UNABLE_TO_OPEN: i32 = 11;
 pub const INVOKING: i32 = 12;
-pub const ADJUSTING: i32 = 13;
+pub const MOVING: i32 = 13;
+pub const ADJUSTING: i32 = 14;
 
 // Distances grow from the right edge. Zero means no such item was observed.
 struct Layout {
@@ -51,6 +53,8 @@ fn read() -> Layout {
         if kind == TOGGLE {
             bar.toggle = center;
             bar.right = unsafe { tray_right() };
+            // The exposed row uses the toggle's left edge as the boundary.
+            if bar.divider == 0 { bar.divider = unsafe { tray_left() }; }
         } else if kind == DIVIDER {
             bar.divider = center;
         } else if kind == SYSTEM {
@@ -102,7 +106,9 @@ pub fn collapse(confirmed: bool) -> i32 {
     let reason = position(toggle, divider, pinned, system);
     if reason != READY { return reason; }
     if unknown > divider && !confirmed { return UNCERTAIN; }
-    if farther(app, unknown) <= divider { return EMPTY; }
+    if farther(app, unknown) <= divider {
+        if unsafe { tray_overflow() } == 0 { return EMPTY; }
+    }
     let safety = unsafe { tray_expect(divider) };
     if safety == 0 { return SYSTEM_LEFT; }
     if safety < 0 { return PINNED_LEFT; }

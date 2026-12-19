@@ -25,8 +25,7 @@ int main(void) {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         [defaults registerDefaults:@{@"AlwaysVisibleBundles":@[@"org.example.monitor"],
                                      @"RattleFold.PlacedBundles":@[],
-                                     @"NSStatusItem Preferred Position RattleFold.Toggle":@414,
-                                     @"NSStatusItem Preferred Position RattleFold.Divider":@448}];
+                                     @"NSStatusItem Preferred Position RattleFold.Toggle":@414}];
         assert(!tray_saved());
         [defaults registerDefaults:@{@"RattleFold.PlacedBundles":@[@"org.example.monitor"]}];
         assert(tray_saved());

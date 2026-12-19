@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <unistd.h>
+#import <time.h>
 
 static id attribute(id element, CFStringRef key) {
     CFTypeRef result = NULL;
@@ -27,6 +28,46 @@ static id popover(id app) {
     for (id window in attribute(app, kAXWindowsAttribute))
         if ([attribute(window, kAXRoleAttribute) isEqual:@"AXPopover"]) return window;
     return nil;
+}
+
+static double milliseconds(void) {
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e6;
+}
+
+static int measure(id app, id triangle) {
+    puts("AX timings in ms (buttons, arrow up, grid present, arrow down, panel gone)");
+    for (int n = 0; n < 5; ++n) @autoreleasepool {
+        if (popover(app) || ![attribute(triangle, kAXDescriptionAttribute) isEqual:@"打开托盘"]) return 6;
+        double start = milliseconds(), up = -1, grid = -1;
+        if (AXUIElementPerformAction((__bridge AXUIElementRef)triangle, kAXPressAction)) return 7;
+        NSArray *buttons = nil;
+        while (milliseconds() - start < 2000) {
+            if (up < 0 && [attribute(triangle, kAXDescriptionAttribute) isEqual:@"收起托盘"])
+                up = milliseconds() - start;
+            id panel = popover(app);
+            buttons = attribute(panel, kAXChildrenAttribute);
+            if (grid < 0 && [attribute(buttons.firstObject, kAXRoleAttribute) isEqual:@"AXButton"])
+                grid = milliseconds() - start;
+            if (up >= 0 && grid >= 0) break;
+            usleep(3000);
+        }
+        usleep(280000);
+        if (!popover(app) || ![attribute(triangle, kAXDescriptionAttribute) isEqual:@"收起托盘"]) return 8;
+        start = milliseconds();
+        if (AXUIElementPerformAction((__bridge AXUIElementRef)triangle, kAXPressAction)) return 9;
+        double down = -1, gone = -1;
+        while (milliseconds() - start < 2000) {
+            if (down < 0 && [attribute(triangle, kAXDescriptionAttribute) isEqual:@"打开托盘"])
+                down = milliseconds() - start;
+            if (gone < 0 && !popover(app)) gone = milliseconds() - start;
+            if (down >= 0 && gone >= 0) break;
+            usleep(3000);
+        }
+        printf("%lu %.2f %.2f %.2f %.2f\n", (unsigned long)buttons.count, up, grid, down, gone);
+        if (up < 0 || grid < 0 || down < 0 || gone < 0) return 10;
+        usleep(310000);
+    }
+    return 0;
 }
 
 static int exercise(id app, id triangle) {
@@ -59,7 +100,8 @@ static int exercise(id app, id triangle) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 2 || !AXIsProcessTrusted()) {
+        BOOL bench = argc == 3 && !strcmp(argv[2], "--bench");
+        if ((!bench && argc != 2) || !AXIsProcessTrusted()) {
             fprintf(stderr, "The live UI test needs an already authorized test environment.\n");
             return 4;
         }
@@ -69,7 +111,10 @@ int main(int argc, char **argv) {
             id app = CFBridgingRelease(AXUIElementCreateApplication(process.processIdentifier));
             id menu = attribute(app, kAXExtrasMenuBarAttribute);
             for (id item in attribute(menu, kAXChildrenAttribute)) {
-                if ([attribute(item, kAXDescriptionAttribute) isEqual:@"打开托盘"]) return exercise(app, item);
+                if ([attribute(item, kAXDescriptionAttribute) isEqual:@"打开托盘"]) {
+                    int result = exercise(app, item);
+                    return !result && bench ? measure(app, item) : result;
+                }
             }
         }
         fprintf(stderr, "Run RattleFold and close the popover before the live UI test.\n");
