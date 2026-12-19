@@ -1,0 +1,9 @@
+/build/
+/.work/
+/.rattle-path
+.DS_Store
+*.app/
+*.dSYM/
+*.log
+.env
+.env.*
