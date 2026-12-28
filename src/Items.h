@@ -27,6 +27,19 @@
 void tray_will_move(SlotInfo *item, BOOL intoTray);
 void tray_did_move(SlotInfo *item, BOOL intoTray);
 BOOL tray_revealed(NSScreen *screen);
+BOOL tray_has_menu_anchor(SlotInfo *item, NSStatusItem *handle);
+typedef struct {
+    NSRect cell, visibleFrame;
+    BOOL preferLeft;
+} TrayMenuAnchor;
+@interface TrayButton : NSButton
+@property (readonly) BOOL contextClick;
+@end
+TrayMenuAnchor tray_button_anchor(NSButton *button);
+NSPoint tray_menu_top_left(TrayMenuAnchor anchor, NSSize size);
+NSMenu *tray_item_menu(SlotInfo *item);
+BOOL tray_press_from_grid(SlotInfo *item, TrayMenuAnchor anchor, BOOL contextClick);
+void tray_cancel_popup_placement(void);
 BOOL tray_pinned(NSString *bundle);
 enum Slot tray_classify(NSString *bundle, NSString *identifier, NSString *name);
 BOOL tray_fixed(NSString *bundle, NSString *identifier);

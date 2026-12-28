@@ -18,6 +18,7 @@ static const CGFloat handleWidth = 18;
 @property NSStatusItem *handle;
 @property NSStatusItem *edge;
 @property NSPopover *panel, *editor;
+@property NSMenu *itemMenu;
 @property id outsideClick;
 @property NSViewController *grid;
 @property RFActivity *activity;
@@ -105,11 +106,40 @@ static NSArray *menuBarScreens(void) {
     [self send:(int)sender.tag];
 }
 
-- (void)pick:(NSButton *)button {
+- (void)pick:(TrayButton *)button {
     NSArray *items = self.gridItems;
-    if ((NSUInteger)button.tag >= items.count) return;
-    self.chosen = items[button.tag];
-    [self send:Activate];
+    if (self.view != Panel || self.pending || self.itemMenu || !self.panel.shown ||
+        (NSUInteger)button.tag >= items.count || button.window != self.grid.view.window) return;
+    TrayMenuAnchor anchor = tray_button_anchor(button);
+    if (NSIsEmptyRect(anchor.cell) || NSIsEmptyRect(anchor.visibleFrame)) return;
+    SlotInfo *item = items[button.tag];
+    NSMenu *menu = tray_item_menu(item);
+    if (!menu) {
+        if (tray_press_from_grid(item, anchor, button.contextClick)) {
+            [self.panel close];
+            return;
+        }
+        menu = [NSMenu new];
+        NSString *notice = button.contextClick ? @"此图标未提供右键菜单" : @"无法打开此图标的菜单";
+        [menu addItemWithTitle:notice action:NULL keyEquivalent:@""];
+    }
+    self.itemMenu = menu;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.itemMenu != menu) return;
+        [button highlight:YES];
+        NSSize size = menu.size;
+        NSPoint point = tray_menu_top_left(anchor, size);
+        if (NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft) point.x += size.width;
+        BOOL selected = [menu popUpMenuPositioningItem:nil atLocation:point inView:nil];
+        [button highlight:NO];
+        if (self.itemMenu != menu) return;
+        self.itemMenu = nil;
+        if (selected) [self.panel close];
+    });
+}
+
+- (BOOL)popoverShouldClose:(NSPopover *)popover {
+    return popover != self.panel || !self.itemMenu;
 }
 
 - (void)popoverWillClose:(NSNotification *)note {
@@ -117,6 +147,8 @@ static NSArray *menuBarScreens(void) {
         self.editor = nil;
         self.revision++;
     } else if (note.object == self.panel) {
+        [self.itemMenu cancelTracking];
+        self.itemMenu = nil;
         if (self.outsideClick) [NSEvent removeMonitor:self.outsideClick];
         self.outsideClick = nil;
         if (self.view == Panel) {
@@ -129,6 +161,13 @@ static NSArray *menuBarScreens(void) {
 - (void)privacy:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
         @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+}
+
+- (void)presentMenu:(NSMenu *)menu {
+    NSStatusBarButton *button = self.handle.button;
+    [button highlight:YES];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSMaxY(button.bounds) + 3) inView:button];
+    [button highlight:NO];
 }
 
 - (void)menu {
@@ -158,10 +197,7 @@ static NSArray *menuBarScreens(void) {
     }
     [menu addItem:NSMenuItem.separatorItem];
     add(@"退出 RattleFold", Quit);
-    NSStatusBarButton *button = self.handle.button;
-    [button highlight:YES];
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSMaxY(button.bounds) + 3) inView:button];
-    [button highlight:NO];
+    [self presentMenu:menu];
 }
 
 - (void)pressed:(id)sender {
@@ -347,14 +383,16 @@ static void afterLayout(int event) {
     }];
 }
 
-// A removed spacer can outlive the next few layout passes. Wait only for
-// native actions, never for opening or closing the floating tray.
 static void afterReveal(int view) {
     [host.settle invalidate];
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.9;
     host.settle = [NSTimer scheduledTimerWithTimeInterval:0.04 repeats:YES block:^(NSTimer *timer) {
         if (host.view != view || host.pending) { [timer invalidate]; return; }
-        if (NSProcessInfo.processInfo.systemUptime < deadline && !tray_revealed(host.handle.button.window.screen)) return;
+        if (NSProcessInfo.processInfo.systemUptime < deadline) {
+            BOOL ready = view == Invoking ? tray_has_menu_anchor(host.chosen, host.handle)
+                                          : tray_revealed(host.handle.button.window.screen);
+            if (!ready) return;
+        }
         [timer invalidate];
         if (view == Invoking) [host send:Invoke];
         else performMove(0);
@@ -477,12 +515,13 @@ void tray_show(int view, int explain) {
     @autoreleasepool {
         int previous = host.view;
         BOOL folding = view == Folded || view == Panel;
+        if (view != Folded) tray_cancel_popup_placement();
         host.view = view;
         if (previous == Moving && host.boundary) {
             if (!host.restoring) changeBoundary(host.previousPosition);
             clearBoundary();
         }
-        if (!folding) host.overflow = NO;
+        if (!folding) host.overflow = view == Invoking && hasOverflow(host.items);
         updateButton(view);
         if (view != Panel && host.panel.shown) [host.panel close];
         if (folding != (previous == Folded || previous == Panel)) {
@@ -632,12 +671,11 @@ void tray_present(int columns) {
         updateGrid();
         if (!host.panel) host.panel = popup(placeholder(160, @"正在读取图标…"));
         present(host.panel);
-        // A click in another status item need not change the active application.
         if (host.panel.shown && !host.outsideClick) {
             host.outsideClick = [NSEvent addGlobalMonitorForEventsMatchingMask:
                 NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
                 handler:^(__unused NSEvent *event) {
-                    if (host.view == Panel && !host.pending) [host.panel close];
+                    if (host.view == Panel && !host.pending && !host.itemMenu) [host.panel close];
                 }];
         }
     }
@@ -809,6 +847,14 @@ int tray_activate(void) {
     @autoreleasepool {
         SlotInfo *chosen = host.chosen;
         host.chosen = nil;
+        if (!tray_has_menu_anchor(chosen, host.handle)) {
+            NSMenu *menu = tray_item_menu(chosen);
+            if (menu) {
+                [host presentMenu:menu];
+                if (!host.pending) [host send:Finished];
+                return 1;
+            }
+        }
         if (![chosen press]) return 0;
         pid_t pid = chosen->owner.processIdentifier;
         [host.settle invalidate];

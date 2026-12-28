@@ -34,8 +34,12 @@ static NSString *windowName(NSArray *windows, CGRect frame) {
     return nil;
 }
 
+static BOOL sameRow(CGRect frame, CGRect divider) {
+    return !CGRectIsEmpty(frame) && fabs(CGRectGetMidY(frame) - CGRectGetMidY(divider)) <= 12;
+}
+
 static BOOL onBar(CGRect frame, CGRect divider, CGRect display) {
-    if (CGRectIsEmpty(frame) || fabs(CGRectGetMidY(frame) - CGRectGetMidY(divider)) > 12) return NO;
+    if (!sameRow(frame, divider)) return NO;
     if (CGRectIsNull(display)) return YES;
     if (divider.size.width >= 100 && CGRectGetMidX(frame) < CGRectGetMinX(divider)) return YES;
     return CGRectContainsPoint(display, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)));
@@ -89,6 +93,14 @@ static CGRect currentScreen(CGRect divider) {
         if (CGRectContainsPoint(display, anchor)) return display;
     }
     return CGRectNull;
+}
+
+BOOL tray_has_menu_anchor(SlotInfo *item, NSStatusItem *handle) {
+    if (!item || !item->target || !item->owner || item->owner.terminated) return NO;
+    CGRect button = edgeFrame(handle);
+    CGRect display = currentScreen(button);
+    CGRect frame = extraFrame(item->target);
+    return !CGRectIsEmpty(button) && sameRow(frame, button) && CGRectContainsRect(display, frame);
 }
 
 SlotInfo *tray_match(NSArray<SlotInfo *> *rows, SlotInfo *item) {

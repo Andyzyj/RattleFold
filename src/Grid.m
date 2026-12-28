@@ -1,11 +1,26 @@
 #import "Items.h"
 
-@interface TrayButton : NSButton
+@interface TrayButton ()
+@property BOOL contextClick;
 @property NSTrackingArea *hover;
 @property BOOL inside;
 @end
 
 @implementation TrayButton
+- (BOOL)accessibilityPerformShowMenu {
+    if (!self.enabled || self.contextClick) return NO;
+    self.contextClick = YES;
+    BOOL sent = [self sendAction:self.action to:self.target];
+    self.contextClick = NO;
+    return sent;
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    [self accessibilityPerformShowMenu];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (event.modifierFlags & NSEventModifierFlagControl) [self rightMouseDown:event];
+    else [super mouseDown:event];
+}
 - (void)viewWillMoveToWindow:(NSWindow *)window {
     self.inside = NO;
     self.needsDisplay = YES;
@@ -22,7 +37,7 @@
 - (void)mouseEntered:(NSEvent *)event { self.inside = YES; self.needsDisplay = YES; }
 - (void)mouseExited:(NSEvent *)event { self.inside = NO; self.needsDisplay = YES; }
 - (void)drawRect:(NSRect)dirtyRect {
-    if (self.inside) {
+    if (self.inside || self.highlighted) {
         [[NSColor.labelColor colorWithAlphaComponent:0.10] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 2, 2) xRadius:10 yRadius:10] fill];
     }
@@ -35,6 +50,13 @@
 @implementation TrayDocument
 - (BOOL)isFlipped { return YES; }
 @end
+
+TrayMenuAnchor tray_button_anchor(NSButton *button) {
+    NSWindow *window = button.window;
+    NSRect visible = NSIntersectionRect(button.bounds, button.visibleRect);
+    NSRect cell = [window convertRectToScreen:[button convertRect:visible toView:nil]];
+    return (TrayMenuAnchor){cell, window.screen.visibleFrame, NSMidX(cell) < NSMidX(window.frame) - 1};
+}
 
 static NSImage *artwork(SlotInfo *item, NSString **title, NSString **source) {
     NSRunningApplication *app = item->owner;
@@ -68,7 +90,7 @@ NSViewController *tray_grid(NSArray<SlotInfo *> *items, int columns, id receiver
         button.image = image;
         if (image.template) button.contentTintColor = NSColor.labelColor;
         button.toolTip = [NSString stringWithFormat:@"%@\n%@", title,
-                          item->target ? source : @"无法确认原图标，点按后请在菜单栏中选择"];
+                          item->target ? source : @"无法确认此图标对应的菜单"];
         [button setAccessibilityLabel:title];
         button.target = receiver;
         button.action = action;

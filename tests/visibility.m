@@ -22,6 +22,7 @@ static BOOL folded;
 
 @interface TestApplication : NSObject
 @property NSString *bundleIdentifier;
+@property NSURL *bundleURL;
 @property BOOL terminated;
 @property pid_t processIdentifier;
 + (NSArray *)runningApplicationsWithBundleIdentifier:(NSString *)name;

@@ -23,11 +23,12 @@ static BOOL trusted = YES;
 @end
 
 @interface TestEdge : NSObject
+@property CGRect frame;
 @end
 @implementation TestEdge
 - (id)button { return self; }
 - (CGRect)accessibilityFrame {
-    return CGRectMake(-3880, NSMaxY(NSScreen.screens.firstObject.frame) - 29, 5000, 24);
+    return self.frame;
 }
 @end
 
@@ -64,7 +65,32 @@ static NSDictionary *item(NSString *subrole, CGFloat x, CGFloat y) {
              @"AXSize":CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &size))};
 }
 
+static NSStatusItem *statusItem(CGFloat x, CGFloat width) {
+    TestEdge *edge = [TestEdge new];
+    edge.frame = CGRectMake(x, NSMaxY(NSScreen.screens.firstObject.frame) - 29, width, 24);
+    return (id)edge;
+}
+
+static void checkMenuAnchors(void) {
+    NSStatusItem *handle = statusItem(470, 20);
+    SlotInfo *chosen = [SlotInfo new], *neighbor = [SlotInfo new];
+    chosen->owner = neighbor->owner = NSRunningApplication.currentApplication;
+    neighbor->target = item(@"AXMenuExtra", 420, 5);
+    chosen->target = item(@"AXMenuExtra", -3944, 5);
+    assert(tray_has_menu_anchor(neighbor, handle));
+    assert(!tray_has_menu_anchor(chosen, handle));
+    chosen->target = item(@"AXMenuExtra", -10, 5);
+    assert(!tray_has_menu_anchor(chosen, handle));
+    chosen->target = item(@"AXMenuExtra", 382, 1205);
+    assert(!tray_has_menu_anchor(chosen, handle));
+    chosen->target = item(@"AXMenuExtra", 382, 5);
+    assert(tray_has_menu_anchor(chosen, handle));
+    chosen->target = nil;
+    assert(!tray_has_menu_anchor(chosen, handle));
+}
+
 void checkExtras(void) {
+    checkMenuAnchors();
     NSDictionary *first = item(@"AXMenuExtra", -3910, 5);
     NSDictionary *second = item(@"AXMenuExtra", -3944, 5);
     tree = @{@"AXExtrasMenuBar":@{@"AXChildren":@[
@@ -95,7 +121,7 @@ void checkExtras(void) {
     slow.bundleIdentifier = @"local.slow";
     system.bundleIdentifier = @"com.apple.controlcenter";
     apps = @[live, slow];
-    NSStatusItem *divider = (id)[TestEdge new];
+    NSStatusItem *divider = statusItem(-3880, 5000);
     SlotInfo *duplicate = [SlotInfo new], *fallback = [SlotInfo new];
     duplicate->owner = (id)live;
     duplicate->target = first;

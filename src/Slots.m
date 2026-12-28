@@ -32,6 +32,12 @@ BOOL tray_fixed(NSString *bundle, NSString *identifier) {
 
 static NSMutableArray<SlotInfo *> *sessionChoices;
 
+static BOOL performAction(AXUIElementRef target, CFStringRef action) {
+    AXUIElementSetMessagingTimeout(target, 0.25);
+    AXError result = AXUIElementPerformAction(target, action);
+    return result == kAXErrorSuccess || result == kAXErrorCannotComplete;
+}
+
 @implementation SlotInfo
 - (NSString *)preferenceKey {
     if (![bundle isEqual:@"com.apple.controlcenter"] || ![identifier hasPrefix:@"com.apple.menuextra."]) return nil;
@@ -69,25 +75,311 @@ static NSMutableArray<SlotInfo *> *sessionChoices;
     else [defaults removeObjectForKey:choices];
 }
 
-- (BOOL)press {
-    // A process's sole remaining menu item may be a different, pinned icon.
+- (BOOL)hasCurrentTarget {
     if (!target || !AXIsProcessTrusted() || !owner || owner.terminated) return NO;
     AXUIElementRef hit = (__bridge AXUIElementRef)target;
     pid_t pid = 0;
-    if (AXUIElementGetPid(hit, &pid) != kAXErrorSuccess || pid != owner.processIdentifier ||
-        ![attribute(hit, kAXSubroleAttribute) isEqual:@"AXMenuExtra"]) return NO;
-    if (identifier.length && ![attribute(hit, kAXIdentifierAttribute) isEqual:identifier]) return NO;
-    AXUIElementSetMessagingTimeout(hit, 0.25);
-    // AppKit may not reply until its modal menu closes. Never issue a second press.
-    AXError result = AXUIElementPerformAction(hit, kAXPressAction);
-    return result == kAXErrorSuccess || result == kAXErrorCannotComplete;
+    return AXUIElementGetPid(hit, &pid) == kAXErrorSuccess && pid == owner.processIdentifier &&
+           [attribute(hit, kAXSubroleAttribute) isEqual:@"AXMenuExtra"] &&
+           (!identifier.length || [attribute(hit, kAXIdentifierAttribute) isEqual:identifier]);
+}
+
+- (BOOL)press {
+    return [self hasCurrentTarget] && performAction((__bridge AXUIElementRef)target, kAXPressAction);
 }
 @end
 
+static NSString *elementRole(id element, pid_t owner) {
+    AXUIElementRef ref = (__bridge AXUIElementRef)element;
+    pid_t pid = 0;
+    if (AXUIElementGetPid(ref, &pid) != kAXErrorSuccess || pid != owner) return nil;
+    AXUIElementSetMessagingTimeout(ref, 0.15);
+    return attribute(ref, kAXRoleAttribute);
+}
+
+static BOOL menuElement(id element, pid_t owner, CFStringRef role) {
+    return [elementRole(element, owner) isEqual:(__bridge id)role];
+}
+
+static NSArray *menuChildren(id element) {
+    CFTypeRef value = NULL;
+    AXError error = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, kAXChildrenAttribute, &value);
+    if (error == kAXErrorNoValue || error == kAXErrorAttributeUnsupported) return @[];
+    if (error) return nil;
+    id children = CFBridgingRelease(value);
+    return [children isKindOfClass:NSArray.class] ? children : nil;
+}
+
+static void applyMenuShortcut(NSMenuItem *entry, AXUIElementRef ref) {
+    NSString *key = attribute(ref, kAXMenuItemCmdCharAttribute);
+    if (![key isKindOfClass:NSString.class] || key.length != 1) return;
+    NSNumber *value = attribute(ref, kAXMenuItemCmdModifiersAttribute);
+    if (![value isKindOfClass:NSNumber.class]) return;
+    NSUInteger modifiers = value.unsignedIntegerValue;
+    NSUInteger supported = kAXMenuItemModifierShift | kAXMenuItemModifierOption |
+                           kAXMenuItemModifierControl | kAXMenuItemModifierNoCommand;
+    if ((modifiers & ~supported) || ![value isEqualToNumber:@(modifiers)]) return;
+    NSEventModifierFlags flags = modifiers & kAXMenuItemModifierNoCommand ? 0 : NSEventModifierFlagCommand;
+    if (modifiers & kAXMenuItemModifierShift) flags |= NSEventModifierFlagShift;
+    if (modifiers & kAXMenuItemModifierOption) flags |= NSEventModifierFlagOption;
+    if (modifiers & kAXMenuItemModifierControl) flags |= NSEventModifierFlagControl;
+    entry.keyEquivalent = key.lowercaseString;
+    entry.keyEquivalentModifierMask = flags;
+}
+
+static NSImage *menuArtwork(id data) {
+    if (![data isKindOfClass:NSData.class] || ![data length]) return nil;
+    NSImage *image = [[NSImage alloc] initWithData:data];
+    if (!image.valid) return nil;
+    image.size = NSMakeSize(16, 16);
+    return image;
+}
+
+@interface RFItemMenu : NSMenu <NSMenuDelegate>
+@property SlotInfo *source;
+@property id element;
+@end
+
+@implementation RFItemMenu
++ (instancetype)menuFor:(id)parent source:(SlotInfo *)source {
+    for (id child in menuChildren(parent)) {
+        if (!menuElement(child, source->owner.processIdentifier, kAXMenuRole)) continue;
+        RFItemMenu *menu = [self new];
+        menu.source = source;
+        menu.element = child;
+        menu.autoenablesItems = NO;
+        menu.delegate = menu;
+        return menu;
+    }
+    return nil;
+}
+
+- (void)loadItems {
+    self.delegate = nil;
+    if (![self.source hasCurrentTarget]) return;
+    NSDictionary *library = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"MenuItemArtwork"];
+    NSDictionary *icons = library[self.source->bundle ?: @""];
+    if (![icons isKindOfClass:NSDictionary.class]) icons = nil;
+    BOOL separator = NO;
+    for (id child in menuChildren(self.element)) {
+        if (!menuElement(child, self.source->owner.processIdentifier, kAXMenuItemRole)) continue;
+        AXUIElementRef ref = (__bridge AXUIElementRef)child;
+        if ([attribute(ref, kAXHiddenAttribute) boolValue]) continue;
+        NSString *title = attribute(ref, kAXTitleAttribute);
+        if (![title isKindOfClass:NSString.class] || !title.length) {
+            separator = self.numberOfItems > 0;
+            continue;
+        }
+        if (separator) [self addItem:NSMenuItem.separatorItem];
+        separator = NO;
+        NSMenuItem *entry = [self addItemWithTitle:title action:NULL keyEquivalent:@""];
+        entry.image = menuArtwork(icons[title]);
+        applyMenuShortcut(entry, ref);
+        entry.representedObject = child;
+        entry.enabled = [attribute(ref, kAXEnabledAttribute) boolValue];
+        NSString *mark = attribute(ref, kAXMenuItemMarkCharAttribute);
+        if ([mark isKindOfClass:NSString.class] && mark.length) entry.state = NSControlStateValueOn;
+        entry.submenu = [RFItemMenu menuFor:child source:self.source];
+        if (!entry.submenu) {
+            entry.target = self;
+            entry.action = @selector(chooseCommand:);
+        }
+    }
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [self loadItems];
+}
+
+- (BOOL)commandIsCurrent:(NSMenuItem *)command {
+    if (![self.source hasCurrentTarget]) return NO;
+    for (NSMenuItem *entry = command; entry; entry = entry.parentItem) {
+        RFItemMenu *menu = (RFItemMenu *)entry.menu;
+        AXUIElementRef ref = (__bridge AXUIElementRef)entry.representedObject;
+        if (!menuElement(entry.representedObject, self.source->owner.processIdentifier, kAXMenuItemRole) ||
+            ![attribute(ref, kAXParentAttribute) isEqual:menu.element] ||
+            ![attribute(ref, kAXTitleAttribute) isEqual:entry.title] ||
+            ![attribute(ref, kAXEnabledAttribute) boolValue] || [attribute(ref, kAXHiddenAttribute) boolValue]) return NO;
+        id parent = entry.parentItem.representedObject ?: self.source->target;
+        if (![menuChildren(parent) containsObject:menu.element]) return NO;
+    }
+    return YES;
+}
+
+- (void)chooseCommand:(NSMenuItem *)sender {
+    if (![self commandIsCurrent:sender] ||
+        !performAction((__bridge AXUIElementRef)sender.representedObject, kAXPressAction)) NSBeep();
+}
+@end
+
+NSMenu *tray_item_menu(SlotInfo *item) {
+    if (![item hasCurrentTarget]) return nil;
+    RFItemMenu *menu = [RFItemMenu menuFor:item->target source:item];
+    [menu loadItems];
+    return menu.numberOfItems ? menu : nil;
+}
+
+NSPoint tray_menu_top_left(TrayMenuAnchor anchor, NSSize size) {
+    NSRect area = anchor.visibleFrame;
+    CGFloat right = NSMaxX(anchor.cell) + 5;
+    CGFloat left = NSMinX(anchor.cell) - 5 - size.width;
+    BOOL useLeft = left >= NSMinX(area) && (anchor.preferLeft || right + size.width > NSMaxX(area));
+    CGFloat x = useLeft ? left : right;
+    CGFloat top = NSMidY(anchor.cell) + MIN(18, size.height / 2);
+    return NSMakePoint(MAX(NSMinX(area), MIN(x, NSMaxX(area) - size.width)),
+                       MIN(NSMaxY(area), MAX(top, NSMinY(area) + size.height)));
+}
+
+static NSTimer *popupPlacement;
+
+void tray_cancel_popup_placement(void) {
+    [popupPlacement invalidate];
+    popupPlacement = nil;
+}
+
+static NSArray *windows(void);
+
+static NSSet *popupOwners(NSRunningApplication *owner) {
+    NSNumber *pid = @(owner.processIdentifier);
+    NSString *path = owner.bundleURL.path;
+    if (path.length && [path containsString:@".app/Contents/"]) {
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            NSString *outer = app.bundleURL.path;
+            if (outer.length && !app.terminated && [path hasPrefix:[outer stringByAppendingString:@"/Contents/"]])
+                return [NSSet setWithObjects:pid, @(app.processIdentifier), nil];
+        }
+    }
+    return [NSSet setWithObject:pid];
+}
+
+static BOOL readGeometry(AXUIElementRef ref, CFStringRef key, AXValueType type, void *result) {
+    id value = attribute(ref, key);
+    return value && CFGetTypeID((__bridge CFTypeRef)value) == AXValueGetTypeID() &&
+           AXValueGetValue((__bridge AXValueRef)value, type, result);
+}
+
+static BOOL movePopup(id child, CGRect expected, TrayMenuAnchor anchor) {
+    AXUIElementRef popup = (__bridge AXUIElementRef)child;
+    Boolean writable = false;
+    if (AXUIElementIsAttributeSettable(popup, kAXPositionAttribute, &writable) || !writable) return NO;
+    CGRect frame = CGRectZero;
+    if (!readGeometry(popup, kAXSizeAttribute, kAXValueCGSizeType, &frame.size) ||
+        !isfinite(frame.size.width) || !isfinite(frame.size.height) || CGRectIsEmpty(frame)) return NO;
+    if (!CGRectIsNull(expected) &&
+        (!readGeometry(popup, kAXPositionAttribute, kAXValueCGPointType, &frame.origin) ||
+         !CGRectEqualToRect(frame, expected))) return NO;
+    CGPoint position = tray_menu_top_left(anchor, frame.size);
+    position.y = CGRectGetHeight(CGDisplayBounds(CGMainDisplayID())) - position.y;
+    id value = CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &position));
+    return value && AXUIElementSetAttributeValue(popup, kAXPositionAttribute, (__bridge CFTypeRef)value) == kAXErrorSuccess;
+}
+
+static NSDictionary *windowFrames(NSSet *owners) {
+    NSArray *current = windows();
+    if (!current) return nil;
+    NSMutableDictionary *frames = [NSMutableDictionary dictionary];
+    for (NSDictionary *window in current) {
+        if (![owners containsObject:window[(__bridge id)kCGWindowOwnerPID]]) continue;
+        NSNumber *number = window[(__bridge id)kCGWindowNumber];
+        CFDictionaryRef bounds = (__bridge CFDictionaryRef)window[(__bridge id)kCGWindowBounds];
+        CGRect frame;
+        if (number && bounds && CGRectMakeWithDictionaryRepresentation(bounds, &frame))
+            frames[number] = [NSValue valueWithRect:frame];
+    }
+    return frames;
+}
+
+static BOOL placeDetachedPopup(NSSet *owners, NSDictionary *previousWindows, TrayMenuAnchor anchor) {
+    if (!previousWindows) return NO;
+    pid_t pid = 0;
+    CGRect expected = CGRectNull;
+    CGFloat top = CGRectGetHeight(CGDisplayBounds(CGMainDisplayID())) - NSMaxY(anchor.visibleFrame);
+    NSArray *current = windows();
+    for (NSDictionary *window in current) {
+        NSNumber *owner = window[(__bridge id)kCGWindowOwnerPID];
+        NSNumber *number = window[(__bridge id)kCGWindowNumber];
+        if (![owners containsObject:owner] || !number || previousWindows[number]) continue;
+        int layer = [window[(__bridge id)kCGWindowLayer] intValue];
+        if (layer != CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey) &&
+            layer != CGWindowLevelForKey(kCGStatusWindowLevelKey) &&
+            layer != CGWindowLevelForKey(kCGFloatingWindowLevelKey)) continue;
+        CGRect rect;
+        CFDictionaryRef bounds = (__bridge CFDictionaryRef)window[(__bridge id)kCGWindowBounds];
+        if (!bounds || !CGRectMakeWithDictionaryRepresentation(bounds, &rect) ||
+            [window[(__bridge id)kCGWindowAlpha] doubleValue] <= 0 ||
+            rect.size.width < 48 || rect.size.height < 24 || rect.size.width > NSWidth(anchor.visibleFrame) / 2 ||
+            rect.size.height > NSHeight(anchor.visibleFrame)) continue;
+        BOOL corner = fabs(rect.origin.x - NSMinX(anchor.visibleFrame)) <= 24 && fabs(rect.origin.y - top) <= 64;
+        if (!corner && !(fabs(rect.origin.x) <= 24 && fabs(rect.origin.y) <= 64)) continue;
+        if (pid || [previousWindows.allValues containsObject:[NSValue valueWithRect:rect]]) return NO;
+        pid = owner.intValue;
+        expected = rect;
+    }
+    if (!pid) return NO;
+    for (NSDictionary *window in current) {
+        if ([window[(__bridge id)kCGWindowOwnerPID] intValue] != pid ||
+            !previousWindows[window[(__bridge id)kCGWindowNumber]]) continue;
+        CFDictionaryRef bounds = (__bridge CFDictionaryRef)window[(__bridge id)kCGWindowBounds];
+        CGRect old;
+        if (bounds && CGRectMakeWithDictionaryRepresentation(bounds, &old) &&
+            CGRectEqualToRect(old, expected)) return NO;
+    }
+    id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    AXUIElementRef root = (__bridge AXUIElementRef)application;
+    if (!root) return NO;
+    AXUIElementSetMessagingTimeout(root, 0.1);
+    NSArray *panels = attribute(root, kAXWindowsAttribute);
+    if (![panels isKindOfClass:NSArray.class]) return NO;
+    id match = nil;
+    for (id panel in panels) {
+        NSString *role = elementRole(panel, pid);
+        if (!role) continue;
+        AXUIElementRef ref = (__bridge AXUIElementRef)panel;
+        CGRect frame;
+        if (!readGeometry(ref, kAXPositionAttribute, kAXValueCGPointType, &frame.origin) ||
+            !readGeometry(ref, kAXSizeAttribute, kAXValueCGSizeType, &frame.size) ||
+            !CGRectEqualToRect(frame, expected)) continue;
+        if (match) return NO;
+        if ([role isEqual:@"AXWindow"]) {
+            NSString *subrole = attribute(ref, kAXSubroleAttribute);
+            if (subrole.length && ![subrole isEqual:@"AXFloatingWindow"] && ![subrole isEqual:@"AXUnknown"]) return NO;
+            if ([attribute(ref, kAXMainAttribute) boolValue] || [attribute(ref, kAXModalAttribute) boolValue] ||
+                attribute(ref, kAXCloseButtonAttribute) || attribute(ref, kAXMinimizeButtonAttribute) ||
+                attribute(ref, kAXZoomButtonAttribute)) return NO;
+        } else if (![role isEqual:@"AXPopover"] && ![role isEqual:@"AXMenu"]) return NO;
+        match = panel;
+    }
+    return match && movePopup(match, expected, anchor);
+}
+
+BOOL tray_press_from_grid(SlotInfo *item, TrayMenuAnchor anchor, BOOL contextClick) {
+    tray_cancel_popup_placement();
+    if (![item hasCurrentTarget]) return NO;
+    id target = item->target;
+    NSArray *previous = menuChildren(target);
+    NSSet *owners = popupOwners(item->owner);
+    NSDictionary *previousWindows = windowFrames(owners);
+    if (!performAction((__bridge AXUIElementRef)target, contextClick ? kAXShowMenuAction : kAXPressAction)) return NO;
+    BOOL (^placePopup)(void) = ^BOOL{
+        for (id child in previous ? menuChildren(target) : nil) {
+            if ([previous containsObject:child]) continue;
+            NSString *role = elementRole(child, item->owner.processIdentifier);
+            if (([role isEqual:@"AXPopover"] || [role isEqual:@"AXMenu"]) &&
+                movePopup(child, CGRectNull, anchor)) return YES;
+        }
+        return placeDetachedPopup(owners, previousWindows, anchor);
+    };
+    if (placePopup()) return YES;
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.6;
+    popupPlacement = [NSTimer scheduledTimerWithTimeInterval:0.04 repeats:YES block:^(__unused NSTimer *timer) {
+        if (NSProcessInfo.processInfo.systemUptime >= deadline || item->target != target ||
+            ![item hasCurrentTarget] || placePopup()) tray_cancel_popup_placement();
+    }];
+    return YES;
+}
+
 NSArray<SlotInfo *> *tray_entries(void) { return entries; }
 
-// On Tahoe the window owner can be Control Center even for a third-party item.
-// An inactive display often returns the enclosing AXMenuBar rather than a hit.
 static pid_t hitOwner(AXUIElementRef system, CGPoint point, NSString **identifier, SlotInfo *item) {
     AXUIElementRef hit = NULL;
     if (!system || AXUIElementCopyElementAtPosition(system, point.x, point.y, &hit) != kAXErrorSuccess || !hit) return 0;
